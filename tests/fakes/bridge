@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Fake Bifrost bridge: same arguments and JSON-lines protocol as bridge/BifrostBridge.java.
+
+FAKE_BRIDGE_MODE: ok (default) | nofw | error | slow | stall | restart | infoerror | flaky | crc
+| badname (the server names the file something other than .enc2/.enc4)
+"""
+import json
+import os
+import signal
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+
+def emit(event, **fields):
+    print(json.dumps({"event": event, **fields}), flush=True)
+
+
+def main(argv):
+    mode = os.environ.get("FAKE_BRIDGE_MODE", "ok")
+    print("Failed to fetch remote TAC list, using local resource instead.", file=sys.stderr)
+    if not argv:
+        emit("error", message="usage: bridge COMMAND ...")
+        return 1
+    cmd, args = argv[0], argv[1:]
+    if mode == "error":
+        print("engine stack trace line", file=sys.stderr)
+        emit("error", message="FUS said 408: bad request")
+        return 1
+    if cmd == "version-check":
+        emit("result", ok=True)
+        return 0
+    if cmd == "latest":
+        model, region = args
+        if mode == "nofw":
+            emit("error", code="no_firmware", message=f"no firmware for {model}/{region}")
+            return 1
+        emit("result", ap="S998BXXS6EZK1", csc="S998BOXE6EZK1", cp="S998BXXS6EZK1", android="17",
+             version="S998BXXS6EZK1/S998BOXE6EZK1/S998BXXS6EZK1/S998BXXS6EZK1")
+        return 0
+    if cmd == "imei":
+        emit("result", imei="490154203237518")
+        return 0
+    if cmd == "download":
+        model, region, version, outdir = args
+        out = Path(outdir)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "bridge.pid").write_text(str(os.getpid()))
+        partial = out / "fake.zip.enc4"
+        total = 1000 if mode not in ("stall", "restart") else 20_000_000
+        if mode == "infoerror":
+            emit("error", message="could not get the firmware file for V: ConnectException: timed out")
+            return 1
+        if mode == "badname":
+            emit("error", code="bad_file_name",
+                 message="Samsung's server named the firmware file fw.zip.exe, not .enc2/.enc4; "
+                         "refusing to download it")
+            return 1
+        if mode == "crc":
+            emit("error", code="crc", message="CRC mismatch")
+            return 1
+        if mode == "flaky":
+            state = out / "flaky.state"
+            if not state.exists():
+                state.write_text("400")
+                for done in (0, 200, 400):
+                    emit("progress", phase="download", done=done, total=total, speed=1.0)
+                emit("error", message="Connection reset")
+                return 1
+            resumed = int(state.read_text())
+            (out / "resume.txt").write_text(str(resumed))
+            for done in (resumed, 700, 1000):
+                emit("progress", phase="download", done=done, total=total, speed=1.0)
+            zip_path = out / f"{model}_{version.split('/')[0]}.zip"
+            with zipfile.ZipFile(zip_path, "w") as z:
+                z.writestr("AP_fake.tar.md5", b"ap")
+            emit("result", path=str(zip_path))
+            return 0
+        if mode in ("stall", "restart"):
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+            emit("progress", phase="download", done=5_000_000, total=total, speed=1.0)
+            if mode == "restart":
+                emit("progress", phase="download", done=0, total=total, speed=1.0)
+            while True:
+                time.sleep(0.05)
+        if mode == "slow":
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+            done = partial.stat().st_size if partial.exists() else 0
+            while True:
+                with partial.open("ab") as f:
+                    f.write(b"x" * 10)
+                done += 10
+                emit("progress", phase="download", done=done, total=total, speed=10.0)
+                time.sleep(0.05)
+        for phase in ("download", "verify", "decrypt"):
+            for done in (0, 400, 800, 1000):
+                emit("progress", phase=phase, done=done, total=total, speed=123.0)
+        zip_path = out / f"{model}_{version.split('/')[0]}.zip"
+        with zipfile.ZipFile(zip_path, "w") as z:
+            z.writestr("AP_fake.tar.md5", b"ap")
+        emit("result", path=str(zip_path))
+        return 0
+    emit("error", message=f"unknown command {cmd}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

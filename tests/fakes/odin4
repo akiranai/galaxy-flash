@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Fake odin4 driven by files in $FAKE_DIR; FAKE_ODIN_FAIL=1 makes flashing fail,
+FAKE_ODIN_SLOW=<seconds> takes that long before finishing a flash (printing an upload line
+every 0.1 s, so a dead reader breaks it), FAKE_ODIN_SILENT=<seconds> waits that long without
+printing anything, FAKE_ODIN_BADBYTE=1 prints a line that is not UTF-8, FAKE_ODIN_CR=<n> prints
+n progress updates 0.1 s apart, each ended by \r only (the last by \r\n), as a progress bar does.
+FAKE_ODIN_REPLAY=<file> prints that file (real odin4 output) instead of the usual lines, one
+\n- or \r-ended piece at a time, spread over FAKE_ODIN_REPLAY_S seconds (default 1).
+
+A file `odin_devices` in $FAKE_DIR, if present, is what `-l` lists (one device per line),
+whatever the state. A flash writes `odin.pid` (pid, process group, session) when it starts
+and `completed` as its very last act; `odin.fds` lists what its open fds point at (one per
+line, `<fd> <target>`)."""
+import os
+import sys
+import time
+from pathlib import Path
+
+d = Path(os.environ["FAKE_DIR"])
+state = (d / "state").read_text().strip() if (d / "state").exists() else "normal"
+args = sys.argv[1:]
+if args == ["-l"]:
+    if (d / "odin_devices").exists():
+        for dev in (d / "odin_devices").read_text().split():
+            print(dev)
+    elif state == "download":
+        print("/dev/bus/usb/003/007")
+    sys.exit(0)
+(d / "argv").write_text("\n".join(args))
+(d / "odin.pid").write_text(f"{os.getpid()} {os.getpgrp()} {os.getsid(0)}")
+fds = []
+for n in sorted(os.listdir("/proc/self/fd"), key=int):
+    try:
+        fds.append(f"{n} {os.readlink(f'/proc/self/fd/{n}')}")
+    except OSError:
+        pass
+(d / "odin.fds").write_text("\n".join(fds))
+opts = {}
+it = iter(args)
+for a in it:
+    if a == "--reboot":
+        opts[a] = True
+    else:
+        opts[a] = next(it, "")
+replay = os.environ.get("FAKE_ODIN_REPLAY")
+if replay:
+    import re
+
+    pieces = re.findall(rb"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", Path(replay).read_bytes())
+    pause = float(os.environ.get("FAKE_ODIN_REPLAY_S", "1")) / max(1, len(pieces))
+    for piece in pieces:
+        sys.stdout.buffer.write(piece)
+        sys.stdout.flush()
+        time.sleep(pause)
+else:
+    print("Check file : " + opts.get("-a", ""), flush=True)
+    print("Setup Connection", flush=True)
+    print("initializeConnection", flush=True)
+if os.environ.get("FAKE_ODIN_BADBYTE") == "1":
+    sys.stdout.buffer.write(b"Upload \xff\xfe binary \x80\n")
+    sys.stdout.flush()
+if os.environ.get("FAKE_ODIN_FAIL") == "1":
+    print("FAIL! Complete(Write) operation failed", flush=True)
+    sys.exit(1)
+time.sleep(float(os.environ.get("FAKE_ODIN_SILENT", "0")))
+cr = int(os.environ.get("FAKE_ODIN_CR", "0"))
+for k in range(1, cr + 1):
+    time.sleep(0.1)
+    sys.stdout.write(f"Upload {k}%" + ("\r\n" if k == cr else "\r"))
+    sys.stdout.flush()
+slow = float(os.environ.get("FAKE_ODIN_SLOW", "0"))
+end = time.monotonic() + slow
+n = 0
+while time.monotonic() < end:
+    time.sleep(min(0.1, max(0.0, end - time.monotonic())))
+    n += 1
+    print(f"Upload Binaries {n}", flush=True)
+(d / "pda").write_text(Path(opts["-a"]).name.split("_")[1])
+(d / "state").write_text("normal")
+if not replay:
+    print("Close Connection", flush=True)
+(d / "completed").write_text("1")
+sys.exit(0)

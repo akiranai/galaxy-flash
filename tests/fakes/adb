@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Fake adb driven by files in $FAKE_DIR: state, pda, battery, model, omc;
+reboot_ignored=<n> makes the next n `reboot download` calls do nothing (exit 0);
+reboot_refused=<n> makes `reboot download` refused as recent firmware does without Maintenance
+mode: the phone leaves USB (state "bluescreen") and comes back in Android after n `devices`
+calls. Every `reboot download` call bumps `reboot_count`. `shell am start …` appends its
+arguments (from "start") to `am_start`; am_fail holds "link" and/or "action" to make the
+oneui:// link or the ENABLE_MAINTENANCE_MODE action fail ("Error: …"), am_fail_rc the exit code
+of a failure (default 1); am_hang ("link" / "action") makes that one hang for 5 s."""
+import os
+import sys
+from pathlib import Path
+
+if sys.stdin.isatty() or sys.stdin.read():
+    sys.exit(3)
+
+import time
+
+time.sleep(float(os.environ.get("FAKE_ADB_SLEEP", "0")))
+d = Path(os.environ["FAKE_DIR"])
+
+
+def rd(name, default=""):
+    p = d / name
+    return p.read_text().strip() if p.exists() else default
+
+
+state = rd("state", "normal")
+args = sys.argv[1:]
+if args == ["devices"] and state == "bluescreen":
+    left = int(rd("bluescreen_polls", "0") or "0") - 1
+    (d / "bluescreen_polls").write_text(str(left))
+    if left <= 0:
+        (d / "state").write_text(state := "normal")
+if args == ["devices"]:
+    print("List of devices attached")
+    if state == "normal":
+        print("R5CX123ABC\tdevice")
+    elif state == "unauthorized":
+        print("R5CX123ABC\tunauthorized")
+    elif state == "two":
+        print("R5CX123ABC\tdevice")
+        print("R5CX456DEF\tdevice")
+    sys.exit(0)
+if state != "normal":
+    print("error: no devices/emulators found", file=sys.stderr)
+    sys.exit(1)
+if args[:2] == ["reboot", "download"]:
+    (d / "reboot_count").write_text(str(int(rd("reboot_count", "0") or "0") + 1))
+    ignored = int(rd("reboot_ignored", "0") or "0")
+    if ignored > 0:
+        (d / "reboot_ignored").write_text(str(ignored - 1))
+        sys.exit(0)
+    if (d / "reboot_refused").exists():
+        (d / "bluescreen_polls").write_text(rd("reboot_refused", "1"))
+        (d / "state").write_text("bluescreen")
+        sys.exit(0)
+    (d / "state").write_text("download")
+    sys.exit(0)
+if args[:3] == ["shell", "am", "start"]:
+    with (d / "am_start").open("a") as f:
+        f.write(" ".join(args[2:]) + "\n")
+    fail = rd("am_fail").split()
+    which = "link" if "oneui://maintenance-mode" in args else "action"
+    if which in rd("am_hang").split():  # the phone never answers this one
+        time.sleep(5)
+    if which in fail:
+        print("Error: Activity not started, unable to resolve Intent")
+        sys.exit(int(rd("am_fail_rc", "1") or "1"))
+    print("Starting: Intent { act=... }")
+    print("Status: ok")
+    print("LaunchState: COLD")
+    print("Activity: com.android.settings/.Settings$MaintenanceModeIntroActivity")
+    print("TotalTime: 312")
+    print("WaitTime: 318")
+    print("Complete")
+    sys.exit(0)
+if args[:1] == ["shell"] and args[1:2] == ["getprop"]:
+    props = {
+        "ro.product.model": rd("model", "SM-S998B"),
+        "ro.build.PDA": rd("pda", "S998BXXS6EZK1"),
+        "ro.boot.bootloader": rd("pda", "S998BXXS6EZK1"),
+        "ro.csc.sales_code": "DBT",
+        "mdc.omc.config_version": rd("omc", "SAOMC_SM-S998B_OXE_DBT_16_0072"),
+        "ro.build.version.release": "16",
+        "ro.build.version.security_patch": "2026-11-01",
+        "sys.boot_completed": "1",
+    }
+    print(props.get(args[2], ""))
+    sys.exit(0)
+if args[:2] == ["shell", "dumpsys"] and args[2:3] == ["battery"]:
+    print("Current Battery Service state:")
+    print("  AC powered: false\n  USB powered: true")
+    for i in range(1200):  # > 20 KB: an early-stopping reader would break
+        print(f"  filler line {i:05d} " + "x" * 20)
+    print(f"  level: {rd('battery', '87')}")
+    print("  scale: 100")
+    sys.exit(0)
+sys.exit(2)

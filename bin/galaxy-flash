@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Launcher for galaxy-flash. Reached through ~/.local/bin/galaxy-flash (a symlink), so the
+# repo is found from this file's real path. QSG_RENDER_LOOP is left to galaxy_flash.main,
+# which switches to the basic loop when Qt Quick renders in software.
+set -euo pipefail
+here="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
+repo="$(cd -- "$here/.." && pwd -P)"
+export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m galaxy_flash.main "$@"
