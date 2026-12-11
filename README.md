@@ -9,6 +9,12 @@ and flashes it with `odin4`.
 > This project is not affiliated with or endorsed by Samsung. It has been tried on very few
 > phone models, so treat every other model as untested.
 
+| Tools check | Update found | Flashing |
+|---|---|---|
+| ![Step 1: all tools found](docs/screenshots/tools.png) | ![Step 3: an update was found](docs/screenshots/phone.png) | ![Step 7: flashing in progress](docs/screenshots/flash.png) |
+
+The pictures use a made-up phone and made-up build numbers.
+
 ## Requirements
 
 galaxy-flash does not include any of these, and they are not part of this project. Install
